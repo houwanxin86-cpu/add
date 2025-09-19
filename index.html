@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Crack Analyzer (OpenCV.js)</title>
+  <style>
+    body{font-family:system-ui,Roboto,Arial;line-height:1.5;margin:24px}
+    h1{margin:0 0 8px;font-size:20px}
+    .row{display:flex;gap:24px;flex-wrap:wrap}
+    .card{border:1px solid #e5e7eb;border-radius:12px;padding:16px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+    #preview{max-width:420px;max-height:420px;border:1px dashed #cbd5e1;border-radius:8px}
+    label{display:block;margin:8px 0 4px}
+    input[type=text],input[type=number]{width:100%;padding:8px;border:1px solid #ddd;border-radius:8px}
+    button{padding:10px 14px;border-radius:10px;border:1px solid #111;background:#111;color:#fff;cursor:pointer}
+    button:disabled{opacity:.5;cursor:not-allowed}
+    table{border-collapse:collapse;width:100%;font-size:14px}
+    th,td{border:1px solid #eee;padding:6px 8px;text-align:center}
+    th{background:#f8fafc}
+    .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+    .imgbox{border:1px solid #eee;border-radius:10px;padding:8px;text-align:center}
+    .small{font-size:12px;color:#666}
+    .warn{color:#b45309;background:#fff7ed;border:1px solid #fde68a;padding:8px;border-radius:8px;margin-top:8px;display:none}
+  </style>
+</head>
+<body>
+  <h1>裂缝图像分析（浏览器单文件 · OpenCV.js）</h1>
+  <div class="small">第一次打开需联网加载 <code>opencv.js</code>。</div>
+
+  <div class="row">
+    <div class="card" style="flex:1;min-width:300px;max-width:520px">
+      <label>选择图像</label>
+      <input type="file" id="file" accept="image/*">
+      <img id="preview" alt="预览">
+
+      <label>最小面积阈值（px，逗号分隔）</label>
+      <input id="minAreas" type="text" value="100,500,1000,1500,2000">
+
+      <label>Canny 阈值对（low-high；分号分隔）</label>
+      <input id="cannys" type="text" value="50-150;100-200;150-250">
+
+      <label>圆圈线宽（px）</label>
+      <input id="circleT" type="number" value="18">
+
+      <div style="display:flex;gap:12px;margin-top:12px">
+        <button id="runBtn" disabled>开始分析</button>
+        <button id="clearBtn">清空</button>
+      </div>
+      <div id="cvStatus" class="warn">无法加载 OpenCV.js，请联网后刷新。</div>
+    </div>
+
+    <div class="card" style="flex:2;min-width:360px">
+      <h3 style="margin:0 0 8px">统计结果</h3>
+      <div id="summary" class="small">尚无结果</div>
+      <div style="overflow:auto;max-height:360px;margin-top:8px">
+        <table id="resTable" style="display:none">
+          <thead><tr>
+            <th>minArea</th><th>Canny</th><th>总面积</th><th>总长度</th><th>裂缝条数</th><th>裂缝块数</th><th>交点估计</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h3 style="margin:0 0 8px">处理后图像</h3>
+    <div id="imgs" class="grid"></div>
+  </div>
+
+  <script async src="https://docs.opencv.org/4.x/opencv.js" onload="onCvLoaded()" onerror="document.getElementById('cvStatus').style.display='block'"></script>
+  <script>
+    let cvReady=false;
+    function onCvLoaded(){ cv.onRuntimeInitialized=()=>{cvReady=true;document.getElementById('runBtn').disabled=false;}; }
+    const fileInput=document.getElementById('file'); const preview=document.getElementById('preview');
+    fileInput.addEventListener('change',e=>{const f=e.target.files[0]; if(!f) return; preview.src=URL.createObjectURL(f);});
+    document.getElementById('clearBtn').onclick=()=>{document.querySelector('#resTable tbody').innerHTML='';document.getElementById('summary').textContent='尚无结果';document.getElementById('imgs').innerHTML='';document.getElementById('resTable').style.display='none';};
+    document.getElementById('runBtn').onclick=run;
+
+    async function run(){
+      if(!cvReady){alert('OpenCV 尚未加载完成');return;}
+      const f=fileInput.files[0]; if(!f){alert('请选择一张图像');return;}
+      const minAreas=document.getElementById('minAreas').value.split(',').map(s=>parseInt(s.trim())).filter(x=>!isNaN(x));
+      const cannys=document.getElementById('cannys').value.split(';').map(p=>{const [a,b]=p.split('-').map(x=>parseInt(x.trim()));return [a,b];}).filter(ab=>ab.length===2 && !isNaN(ab[0]) && !isNaN(ab[1]));
+      const circleT=parseInt(document.getElementById('circleT').value)||18;
+
+      const imgEl=await createImageBitmap(f); const src=cv.imread(await imgToCanvas(imgEl));
+      let gray=new cv.Mat(); cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY, 0);
+      let blurred=new cv.Mat(); cv.GaussianBlur(gray, blurred, new cv.Size(5,5), 0,0, cv.BORDER_DEFAULT);
+
+      document.getElementById('imgs').innerHTML=''; const tbody=document.querySelector('#resTable tbody'); tbody.innerHTML='';
+      const results=[];
+
+      for(const [low,high] of cannys){
+        let edges=new cv.Mat(); cv.Canny(blurred, edges, low, high);
+        let kernel=cv.Mat.ones(5,5, cv.CV_8U); let morph=new cv.Mat(); cv.morphologyEx(edges, morph, cv.MORPH_CLOSE, kernel);
+        for(const minArea of minAreas){
+          let labels=new cv.Mat(), stats=new cv.Mat(), cents=new cv.Mat();
+          const num=cv.connectedComponentsWithStats(morph, labels, stats, cents, 8, cv.CV_32S);
+          let big=new cv.Mat.zeros(morph.rows, morph.cols, cv.CV_8U);
+          for(let i=1;i<num;i++){ const area=stats.intPtr(i, cv.CC_STAT_AREA)[0]; if(area>=minArea){ let mask=new cv.Mat(); cv.compare(labels, new cv.Mat(labels.rows, labels.cols, labels.type(), i), mask, cv.CMP_EQ); big.setTo(new cv.Scalar(255), mask); mask.delete(); } }
+          let inv=new cv.Mat(); cv.bitwise_not(big, inv);
+          let totalArea=cv.countNonZero(inv);
+          let contours=new cv.MatVector(), hierarchy=new cv.Mat();
+          cv.findContours(inv, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE);
+          let totalLength=0, crackCount=0;
+          for(let i=0;i<contours.size();i++){ const cnt=contours.get(i); const peri=cv.arcLength(cnt,true); const area=cv.contourArea(cnt); if(area>=minArea){ totalLength+=peri; crackCount++; } cnt.delete(); }
+          const blocks=crackCount; const junctions=estimateJunctions(inv);
+          let color=new cv.Mat(); cv.cvtColor(inv, color, cv.COLOR_GRAY2RGBA);
+          const center=new cv.Point(Math.floor(color.cols/2), Math.floor(color.rows/2)); const radius=Math.min(center.x, center.y);
+          cv.circle(color, center, radius, new cv.Scalar(0,0,0,255), circleT);
+          const canvas=document.createElement('canvas'); cv.imshow(canvas, color);
+          const box=document.createElement('div'); box.className='imgbox'; box.appendChild(canvas);
+          const cap=document.createElement('div'); cap.className='small'; cap.textContent=`minArea=${minArea}, Canny=${low}-${high}`; box.appendChild(cap);
+          document.getElementById('imgs').appendChild(box);
+          results.push({minArea, canny:`${low}-${high}`, totalArea, totalLength:Math.round(totalLength), crackCount, blocks, junctions});
+          color.delete(); contours.delete(); hierarchy.delete(); inv.delete(); big.delete(); labels.delete(); stats.delete(); cents.delete();
+        }
+        morph.delete(); kernel.delete(); edges.delete();
+      }
+      if(results.length){ results.forEach(r=>{const tr=document.createElement('tr'); tr.innerHTML=`<td>${r.minArea}</td><td>${r.canny}</td><td>${r.totalArea}</td><td>${r.totalLength}</td><td>${r.crackCount}</td><td>${r.blocks}</td><td>${r.junctions}</td>`; tbody.appendChild(tr);}); document.getElementById('resTable').style.display='table'; document.getElementById('summary').textContent=`完成 ${results.length} 组结果。`; } else { document.getElementById('summary').textContent='未得到结果，请检查参数或图像。'; }
+      src.delete(); gray.delete(); blurred.delete();
+    }
+
+    async function imgToCanvas(img){ const c=document.createElement('canvas'); c.width=img.width; c.height=img.height; c.getContext('2d').drawImage(img,0,0); return c; }
+    function estimateJunctions(mat){
+      const w=mat.cols,h=mat.rows; const bin=new Uint8Array(w*h); const src=new Uint8Array(mat.data);
+      for(let i=0;i<w*h;i++){ bin[i]=src[i]>0?1:0; }
+      const N=20; for(let t=0;t<N;t++){ const del=[]; for(let y=1;y<h-1;y++){ for(let x=1;x<w-1;x++){ const i=y*w+x; if(!bin[i]) continue; const nb=neigh(bin,x,y,w); const c=nb.reduce((a,b)=>a+b,0); if(c<2||c>6) continue; const tr=trans(nb); if(tr!==1) continue; if(nb[0]*nb[2]*nb[4]!==0) continue; if(nb[2]*nb[4]*nb[6]!==0) continue; del.push(i);} } if(!del.length) break; del.forEach(i=>bin[i]=0); }
+      let j=0; for(let y=1;y<h-1;y++){ for(let x=1;x<w-1;x++){ const i=y*w+x; if(!bin[i]) continue; const deg=neigh(bin,x,y,w).reduce((a,b)=>a+b,0); if(deg>=3) j++; } } return j;
+    }
+    function neigh(a,x,y,w){ return [a[(y-1)*w+x],a[(y-1)*w+(x+1)],a[y*w+(x+1)],a[(y+1)*w+(x+1)],a[(y+1)*w+x],a[(y+1)*w+(x-1)],a[y*w+(x-1)],a[(y-1)*w+(x-1)]]; }
+    function trans(nb){ let s=0; for(let i=0;i<8;i++){ const a=nb[i], b=nb[(i+1)%8]; if(a===0&&b===1) s++; } return s; }
+  </script>
+</body>
+</html>
